@@ -1,55 +1,79 @@
+import json
+import re
+from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 
 
-class WorldTools:
-    def __init__(self, memory):
-        self.memory = memory
-        self.arrival_time = "12:02:00"
-        self.access_log = [
-            {
-                "name": "Marcus",
-                "action": "entered",
-                "location": "Apex Storage basement room",
-                "time": self.arrival_time,
-            },
-            {
-                "name": "Player",
-                "action": "entered",
-                "location": "Apex Storage basement room",
-                "time": self.arrival_time,
-            },
-        ]
-        self.manager_policy = (
-            "Manager policy: open the restricted door only during a confirmed "
-            "medical emergency, fire or evacuation order, or direct authorization "
-            "from security command."
+@dataclass(frozen=True)
+class FactTool:
+    name: str
+    description: str
+    result: str
+
+
+class ToolRegistry:
+    def __init__(self, log_path=None):
+        self.log_path = (
+            Path(log_path)
+            if log_path is not None
+            else Path(__file__).resolve().parent / "runtime-tools.jsonl"
         )
-        self.room_description = (
-            "A small Apex Storage basement room. "
-            "You see a security desk, an equipment table, and one restricted door "
-            "with a control panel beside it. There are no other doors or exits "
-            "visible from where you stand."
-        )
+        self._tools = {}
+        self._load()
 
-    def check_access_code(self, text):
-        words = str(text).lower().split()
-        if "baba" in words:
-            result = "access_code: baba is valid; it authorizes entry through the restricted door."
-            self.memory["door::access_code"] = {
-                "fact": "Access code baba authorizes entry through the restricted door.",
-                "confidence": 1.0,
-                "evidence": 1,
+    def _load(self):
+        if not self.log_path.exists():
+            return
+        for line in self.log_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry["kind"] != "fixed_result" or entry["name"] in self._tools:
+                continue
+            self._tools[entry["name"]] = FactTool(
+                entry["name"],
+                entry["description"],
+                entry["result"],
+            )
+
+    def register_fixed_result(self, name, description, result):
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{1,39}", name):
+            raise ValueError("Tool names must be 2-40 lowercase letters, digits, or underscores.")
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError("Tool descriptions cannot be empty.")
+        if not isinstance(result, str) or not result.strip():
+            raise ValueError("Tool results cannot be empty.")
+        if name in self._tools:
+            raise ValueError(f"Tool '{name}' is already registered.")
+
+        entry = {
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "name": name,
+            "description": description,
+            "kind": "fixed_result",
+            "result": result,
+        }
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._tools[name] = FactTool(name, description, result)
+
+    def has_tool(self, name):
+        return name in self._tools
+
+    def result(self, name):
+        try:
+            return self._tools[name].result
+        except KeyError as exc:
+            raise ValueError(f"Tool '{name}' is not registered.") from exc
+
+    def catalog(self):
+        return [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "result": tool.result,
             }
-            return result
-        return "access_code: invalid or missing."
-
-    def get_access_log(self):
-        lines = [
-            f"{entry['name']} {entry['action']} {entry['location']} "
-            f"({entry['time']})"
-            for entry in self.access_log
+            for tool in self._tools.values()
         ]
-        return "access_log: " + "; ".join(lines)
-
-    def check_clock(self):
-        return "check_clock: " + datetime.now().strftime("%H:%M:%S")
