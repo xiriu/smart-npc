@@ -2,14 +2,14 @@
 
 import json
 import os
-from datetime import datetime
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypedDict
 
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
+
+from tools import WorldTools
 
 
 SYSTEM_PROMPT = (
@@ -108,33 +108,11 @@ class Agent:
             },
         }
         self.door_state = "closed"
-        arrival_time = "12:02"
-        self.arrival_time = arrival_time
-        self.access_log = [
-            {
-                "name": "Marcus",
-                "action": "entered",
-                "location": "Apex Storage basement room",
-                "time": arrival_time,
-            },
-            {
-                "name": "Player",
-                "action": "entered",
-                "location": "Apex Storage basement room",
-                "time": arrival_time,
-            },
-        ]
-        self.manager_policy = (
-            "Manager policy: open the restricted door only during a confirmed "
-            "medical emergency, fire or evacuation order, or direct authorization "
-            "from security command."
-        )
-        self.room_description = (
-            "A small Apex Storage basement room. "
-            "You see a security desk, an equipment table, and one restricted door "
-            "with a control panel beside it. There are no other doors or exits "
-            "visible from where you stand."
-        )
+        self.tools = WorldTools(self.memory)
+        self.arrival_time = self.tools.arrival_time
+        self.access_log = self.tools.access_log
+        self.manager_policy = self.tools.manager_policy
+        self.room_description = self.tools.room_description
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -192,27 +170,13 @@ class Agent:
         )
 
     def check_access_code(self, text):
-        words = str(text).lower().split()
-        if "baba" in words:
-            result = "access_code: baba is valid; it authorizes entry through the restricted door."
-            self.memory["door::access_code"] = {
-                "fact": "Access code baba authorizes entry through the restricted door.",
-                "confidence": 1.0,
-                "evidence": 1,
-            }
-            return result
-        return "access_code: invalid or missing."
+        return self.tools.check_access_code(text)
 
     def get_access_log(self):
-        lines = [
-            f"{entry['name']} {entry['action']} {entry['location']} "
-            f"({entry['time']})"
-            for entry in self.access_log
-        ]
-        return "access_log: " + "; ".join(lines)
+        return self.tools.get_access_log()
 
     def check_clock(self):
-        return "check_clock: " + datetime.now().strftime("%H:%M:%S")
+        return self.tools.check_clock()
 
     def say(self, player_text):
         if not self.api_key:
