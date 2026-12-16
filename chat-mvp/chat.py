@@ -10,26 +10,31 @@ from tools import ToolRegistry
 
 WORLD_PROMPT = (
     "You are the world, not a character or narrator. The player acts; the world "
-    "responds with concrete facts and consequences only. On every turn, inspect "
-    "available_tools and history. Reuse an existing tool when it already records "
-    "the requested observation or action and its result still applies. Otherwise "
-    "create one tool_addition with a unique name, a short action description, and "
-    "the new fixed world fact; set tool_call to that name. Never overwrite an "
-    "existing fact. If circumstances changed, create a distinct tool for the new "
-    "state. Keep facts sensory, specific, and consistent with prior results. Do not "
-    "speak as an NPC or decide the player's actions. Always call exactly one tool. "
-    "The tool result itself is the complete response."
+    "responds with concrete facts and consequences only. On every turn, identify "
+    "the specific subject of the player's request as scope. Inspect available_tools "
+    "and history, and reuse a tool only when its scope directly matches the "
+    "requested subject and its result answers the request. Similar setting or "
+    "nearby facts do not count as a match. Determine the scope from the player's "
+    "actual request; do not copy a scope from an unrelated tool. If no tool matches, "
+    "create one tool_addition with a unique name, matching scope, short action "
+    "description, and new fixed world fact; set tool_call to that name. Never "
+    "overwrite an existing fact. If circumstances changed, create a distinct tool "
+    "for the new state. Keep facts sensory, specific, and consistent with prior "
+    "results. Do not speak as an NPC or decide the player's actions. Always call "
+    "exactly one tool. The tool result itself is the complete response."
 )
 
 
 class FactTool(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]{1,39}$")
     description: str = Field(min_length=1, max_length=200)
+    scope: str = Field(min_length=1, max_length=80)
     result: str = Field(min_length=1, max_length=500)
 
 
 class ToolRequest(BaseModel):
     tool_call: str = Field(pattern=r"^[a-z][a-z0-9_]{1,39}$")
+    scope: str = Field(min_length=1, max_length=80)
     tool_addition: FactTool | None = None
 
 
@@ -64,31 +69,51 @@ class World:
         if not self.api_key:
             return "Set OPENAI_API_KEY in the root .env file.", "none"
 
-        prompt = json.dumps({
+        prompt = {
             "history": self.history,
             "player_action": player_input,
             "available_tools": self.tools.catalog(),
-        }, ensure_ascii=False)
-        try:
-            request = self.model.invoke([
+        }
+
+        def request_tool(prompt_data):
+            return self.model.invoke([
                 ("system", WORLD_PROMPT),
-                ("human", prompt),
+                ("human", json.dumps(prompt_data, ensure_ascii=False)),
             ])
+
+        try:
+            request = request_tool(prompt)
+            if not isinstance(request, ToolRequest):
+                return "World error: the model returned an invalid tool request.", "none"
+            selected_scope = (
+                self.tools.scope(request.tool_call)
+                if self.tools.has_tool(request.tool_call)
+                else None
+            )
+            if selected_scope is not None and selected_scope != request.scope:
+                prompt["correction"] = (
+                    f"Tool '{request.tool_call}' covers scope '{selected_scope}', "
+                    f"but the requested scope is '{request.scope}'. Do not reuse "
+                    "it; create a new fixed fact tool for the player's request."
+                )
+                request = request_tool(prompt)
+                if not isinstance(request, ToolRequest):
+                    return "World error: the model returned an invalid tool request.", "none"
         except Exception as exc:
             return f"World error: {type(exc).__name__}: {exc}", "none"
-
-        if not isinstance(request, ToolRequest):
-            return "World error: the model returned an invalid tool request.", "none"
 
         addition = request.tool_addition
         if addition is not None:
             if request.tool_call != addition.name:
                 return "World error: the created tool name did not match its call.", "none"
+            if request.scope != addition.scope:
+                return "World error: the created tool scope did not match the request.", "none"
             if not self.tools.has_tool(addition.name):
                 try:
                     self.tools.register_fixed_result(
                         addition.name,
                         addition.description,
+                        addition.scope,
                         addition.result,
                     )
                 except ValueError as exc:
@@ -96,6 +121,8 @@ class World:
 
         if not self.tools.has_tool(request.tool_call):
             return f"World error: '{request.tool_call}' is not an available tool.", "none"
+        if self.tools.scope(request.tool_call) != request.scope:
+            return "World error: selected fact does not match the request.", "none"
 
         result = self.tools.result(request.tool_call)
         self.history.extend([
